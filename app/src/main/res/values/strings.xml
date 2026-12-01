@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ZOYA AI</string>
+    <string name="accessibility_service_description">Allows ZOYA AI to perform explicitly requested navigation actions and capture screenshots on Android 11+ when enabled by the user.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "ZOYA AI",
+  "description": "Futuristic female AI voice assistant powered by Google Gemini for native Android (Kotlin & Jetpack Compose) with Hindi, English, and Hinglish voice support.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

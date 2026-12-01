@@ -1,0 +1,25 @@
+# Node & Web
+node_modules/
+dist/
+server.js
+.env
+.env.local
+*.log
+
+# Android & Gradle
+*.iml
+.gradle/
+local.properties
+/.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+app/build/
+build/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.keystore
+*.jks

@@ -1,0 +1,126 @@
+name: Android Debug & Release APK Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build ZOYA AI Debug & Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run Android unit tests
+        id: run_tests
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew testDebugUnitTest --no-daemon
+          else
+            gradle testDebugUnitTest --no-daemon
+          fi
+
+      - name: Build debug APK
+        id: build_debug_apk
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+          APK_FILE=$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
+            echo "::error::Debug APK was not generated under app/build/outputs/apk/debug."
+            exit 1
+          fi
+
+          APK_FILENAME=$(basename "$APK_FILE")
+          echo "apk_path=${APK_FILE}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "Built Debug APK: ${APK_FILE}"
+
+      - name: Build release APK
+        id: build_release_apk
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            ./gradlew assembleRelease --no-daemon
+          else
+            gradle assembleRelease --no-daemon
+          fi
+
+          RELEASE_APK=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Release APK was not generated under app/build/outputs/apk/release."
+            exit 1
+          fi
+
+          echo "release_apk_path=${RELEASE_APK}" >> "$GITHUB_OUTPUT"
+          echo "release_apk_filename=$(basename "$RELEASE_APK")" >> "$GITHUB_OUTPUT"
+          echo "Built Release APK: ${RELEASE_APK}"
+
+      - name: Upload debug APK artifact
+        id: upload_debug_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoya-ai-debug-apk
+          path: ${{ steps.build_debug_apk.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release APK artifact
+        id: upload_release_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoya-ai-release-apk
+          path: ${{ steps.build_release_apk.outputs.release_apk_path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        id: create_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: v1.0.${{ github.run_number }}
+          RELEASE_TITLE: ZOYA AI v1.0.${{ github.run_number }}
+          DEBUG_APK_PATH: ${{ steps.build_debug_apk.outputs.apk_path }}
+          RELEASE_APK_PATH: ${{ steps.build_release_apk.outputs.release_apk_path }}
+        run: |
+          gh release create "$TAG_NAME" "$DEBUG_APK_PATH" "$RELEASE_APK_PATH" \
+            --title "$RELEASE_TITLE" \
+            --notes "Automated Debug & Release APK build for ZOYA AI (run #${{ github.run_number }})." \
+            --latest
+
+      - name: Report APK build & release summary
+        id: report_release
+        if: always()
+        run: |
+          {
+            echo "### ZOYA AI APK Build Summary"
+            echo "- Unit tests (\`testDebugUnitTest\`): ${{ steps.run_tests.outcome }}"
+            echo "- Debug APK (\`assembleDebug\`): ${{ steps.build_debug_apk.outcome }} (\`${{ steps.build_debug_apk.outputs.apk_filename }}\`)"
+            echo "- Release APK (\`assembleRelease\`): ${{ steps.build_release_apk.outcome }} (\`${{ steps.build_release_apk.outputs.release_apk_filename }}\`)"
+            echo "- Artifacts uploaded: \`zoya-ai-debug-apk\`, \`zoya-ai-release-apk\`"
+            echo "- GitHub Release publish: ${{ steps.create_release.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
