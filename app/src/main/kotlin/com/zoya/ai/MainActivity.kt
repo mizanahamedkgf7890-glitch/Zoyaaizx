@@ -19,6 +19,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -91,20 +94,52 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshSystemStatuses()
                     val hasMic = results[Manifest.permission.RECORD_AUDIO]
                         ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                    val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        results[Manifest.permission.POST_NOTIFICATIONS]
-                            ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
-                    } else {
-                        true
-                    }
                     if (hasMic) {
-                        viewModel.toggleWakeWordService(
-                            hasAudioPermission = true,
-                            hasNotificationPermission = hasNotif,
-                            requestPermissions = {}
-                        )
+                        val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            results[Manifest.permission.POST_NOTIFICATIONS]
+                                ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                        } else {
+                            true
+                        }
+                        viewModel.syncPermissionStatus(true)
+                        if (!viewModel.uiState.value.system.isWakeServiceRunning) {
+                            viewModel.toggleWakeWordService(
+                                hasAudioPermission = true,
+                                hasNotificationPermission = hasNotif,
+                                requestPermissions = {}
+                            )
+                        }
                     } else {
-                        viewModel.onPermissionDenied()
+                        viewModel.onWakePermissionDenied()
+                    }
+                }
+
+                var hasRequestedStartupWakePermission by rememberSaveable { mutableStateOf(false) }
+
+                LaunchedEffect(uiState.system.hasMicPermission, uiState.system.wakeWordUserDisabled) {
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMic) {
+                        viewModel.ensureHandsFreeWakeStartedIfPermitted()
+                    } else if (!hasRequestedStartupWakePermission && !uiState.system.wakeWordUserDisabled) {
+                        hasRequestedStartupWakePermission = true
+                        val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                        } else {
+                            true
+                        }
+                        val needed = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotif) {
+                                add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }.toTypedArray()
+                        wakePermissionsLauncher.launch(needed)
                     }
                 }
 

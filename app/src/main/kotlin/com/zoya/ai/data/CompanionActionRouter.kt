@@ -146,7 +146,7 @@ object CompanionActionRouter {
         RegexOption.IGNORE_CASE
     )
     private val DATE_REGEX = Regex(
-        "^(?:(?:aaj|आज)\\s+)?(?:(?:tarikh|tareekh|date|तारीख|दिनांक)\\s+(?:batao|kya\\s+hai|बताओ|क्या\\s+है)|aaj\\s+kaun\\s+sa\\s+din\\s+hai|आज\\s+कौन\\s*सा\\s+दिन\\s+है|(?:what(?:'s|\\s+is)\\s+(?:today'?s\\s+)?date|tell\\s+(?:me\\s+)?today'?s\\s+date))$",
+        "^(?:(?:aaj|आज)(?:\\s+(?:ki|की))?\\s+)?(?:(?:tarikh|tareekh|date|तारीख|दिनांक)\\s+(?:batao|bata\\s*do|kya\\s+hai|बताओ|बता\\s*दो|क्या\\s+है)|aaj\\s+kaun\\s+sa\\s+din\\s+hai|आज\\s+कौन\\s*सा\\s+दिन\\s+है|(?:what(?:'s|\\s+is)\\s+(?:today'?s\\s+)?date|tell\\s+(?:me\\s+)?today'?s\\s+date))$",
         RegexOption.IGNORE_CASE
     )
     private val SCREENSHOT_REGEX = Regex("(?:screenshot|स्क्रीनशॉट)\\s+(?:lo|lelo|capture|nikalo|लो|ले\\s*लो)|take\\s+(?:a\\s+)?screenshot", RegexOption.IGNORE_CASE)
@@ -220,14 +220,14 @@ object CompanionActionRouter {
     )
 
     private val TRAILING_PUNCT_REGEX = Regex("[।.!?]+$")
-    private val PLURAL_SONG_REGEX = Regex("\\b(?:songs|gane|gaane|गाने)\\b", RegexOption.IGNORE_CASE)
-    private val HINDI_POSSESSIVE_REGEX = Regex("\\b(?:ka|ke|ki|का|के|की)\\b", RegexOption.IGNORE_CASE)
-    private val MUSICAL_HINT_REGEX = Regex("\\b(?:songs?|gana|gaana|gane|gaane|music|lofi|lo-fi|beats|गाना|गाने|सॉन्ग)\\b", RegexOption.IGNORE_CASE)
-    private val EXPLICIT_PLAY_PREFIX_REGEX = Regex("^(?:play|chalao|lagao|sunao|bajao|चलाओ|लगाओ|सुनाओ|बजाओ)\\b", RegexOption.IGNORE_CASE)
-    private val EXPLICIT_PLAY_WORD_REGEX = Regex("\\b(?:lagao|chalao|bajao|sunao|लगाओ|चलाओ|बजाओ|सुनाओ)\\b", RegexOption.IGNORE_CASE)
-    private val SETTINGS_WORD_REGEX = Regex("\\b(?:settings|सेटिंग्स|सेटिंग)\\b")
-    private val CAMERA_WORD_REGEX = Regex("\\b(?:camera|कैमरा)\\b")
-    private val YT_OR_SONG_WORD_REGEX = Regex("\\b(?:youtube|यूट्यूब|gana|gaana|gane|gaane|song|songs|music|गाना|गाने|सॉन्ग)\\b", RegexOption.IGNORE_CASE)
+    private val PLURAL_SONG_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:songs|gane|gaane|गाने)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val HINDI_POSSESSIVE_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:ka|ke|ki|का|के|की)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val MUSICAL_HINT_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:songs?|gana|gaana|gane|gaane|music|lofi|lo-fi|beats|गाना|गाने|सॉन्ग)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val EXPLICIT_PLAY_PREFIX_REGEX = Regex("^(?:play|chalao|lagao|sunao|bajao|चलाओ|लगाओ|सुनाओ|बजाओ)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val EXPLICIT_PLAY_WORD_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:lagao|chalao|bajao|sunao|लगाओ|चलाओ|बजाओ|सुनाओ)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val SETTINGS_WORD_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:settings|सेटिंग्स|सेटिंग)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val CAMERA_WORD_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:camera|कैमरा)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
+    private val YT_OR_SONG_WORD_REGEX = Regex("(?:^|(?<=[\\s,।.!?]))(?:youtube|यूट्यूब|gana|gaana|gane|gaane|song|songs|music|गाना|गाने|सॉन्ग)(?=$|[\\s,।.!?])", RegexOption.IGNORE_CASE)
     private val REFUSAL_ACTION_REGEX = Regex(
         "(?:cannot|can't|unable|not\\s+able|don't\\s+have\\s+access|do\\s+not\\s+have\\s+access|no\\s+direct\\s+access|direct\\s+control|access\\s+nahi|access\\s+nahin|control\\s+nahi|nahi\\s+kar\\s+sakt|nahin\\s+kar\\s+sakt|nahi\\s+chala\\s+sakt|nahi\\s+khol\\s+sakt|khud\\s+se|open\\s+kar\\s+lijiye|manually\\s+open|नहीं\\s+कर\\s+सकती|नहीं\\s+चला\\s+सकती|नहीं\\s+खोल\\s+सकती|असमर्थ|support\\s+nahi)",
         RegexOption.IGNORE_CASE

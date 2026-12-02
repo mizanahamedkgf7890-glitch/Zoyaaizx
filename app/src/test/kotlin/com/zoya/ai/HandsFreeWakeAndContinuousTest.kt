@@ -26,6 +26,14 @@ class HandsFreeWakeAndContinuousTest {
         assertEquals("Hello Zoya", helloStandalone?.triggerPhrase)
         assertNull(helloStandalone?.inlineCommand)
 
+        val phoneticHello = WakeGreetingMatcher.matchWakeOrCommand("hello joya")
+        assertNotNull(phoneticHello)
+        assertEquals("Hello Zoya", phoneticHello?.triggerPhrase)
+
+        val phoneticHey = WakeGreetingMatcher.matchWakeOrCommand("hey zoeya")
+        assertNotNull(phoneticHey)
+        assertEquals("Hey Zoya", phoneticHey?.triggerPhrase)
+
         val inlineHindi = WakeGreetingMatcher.matchWakeOrCommand("Hey Zoya YouTube खोलो।")
         assertNotNull(inlineHindi)
         assertEquals("Hey Zoya", inlineHindi?.triggerPhrase)
@@ -36,8 +44,8 @@ class HandsFreeWakeAndContinuousTest {
         assertEquals("Zoya Zoya", inlineZoyaZoya?.triggerPhrase)
         assertEquals("YouTube खोलो", inlineZoyaZoya?.inlineCommand)
 
-        assertEquals("जी Rehan Boss, बताइए!", WakeGreetingMatcher.handsFreeActivationReply("Rehan Boss"))
-        assertEquals("जी Rehan Boss, बताइए!", WakeGreetingMatcher.handsFreeActivationReply("   "))
+        assertEquals("जी Rehan Boss!", WakeGreetingMatcher.handsFreeActivationReply("Rehan Boss"))
+        assertEquals("जी Rehan Boss!", WakeGreetingMatcher.handsFreeActivationReply("   "))
         assertEquals("जी, बताइए! मैं सुन रही हूँ।", WakeGreetingMatcher.HANDS_FREE_WAKE_REPLY)
         assertEquals("हेलो! बताओ, आज तुम्हारा दिन कैसा रहा?", WakeGreetingMatcher.CARING_WAKE_GREETING)
         assertEquals("जी, बोलिए!", WakeGreetingMatcher.HANDS_FREE_CONTINUE_REPLY)
@@ -94,8 +102,38 @@ class HandsFreeWakeAndContinuousTest {
         assertTrue(OfflineWakeWordEngine.shouldFallbackToStandardOffline(12, usingOnDeviceApi = true))
         assertTrue(OfflineWakeWordEngine.shouldFallbackToStandardOffline(13, usingOnDeviceApi = true))
         assertTrue(OfflineWakeWordEngine.shouldFallbackToStandardOffline(11, usingOnDeviceApi = true))
+        assertTrue(OfflineWakeWordEngine.shouldFallbackToStandardOffline(2, usingOnDeviceApi = true))
         assertFalse(OfflineWakeWordEngine.shouldFallbackToStandardOffline(7, usingOnDeviceApi = true))
         assertFalse(OfflineWakeWordEngine.shouldFallbackToStandardOffline(12, usingOnDeviceApi = false))
+
+        assertTrue(
+            OfflineWakeWordEngine.shouldDisablePreferOfflineExtra(
+                errorCode = 13,
+                usingOnDeviceApi = false,
+                preferOfflineExtra = true
+            )
+        )
+        assertTrue(
+            OfflineWakeWordEngine.shouldDisablePreferOfflineExtra(
+                errorCode = 2,
+                usingOnDeviceApi = false,
+                preferOfflineExtra = true
+            )
+        )
+        assertFalse(
+            OfflineWakeWordEngine.shouldDisablePreferOfflineExtra(
+                errorCode = 7,
+                usingOnDeviceApi = false,
+                preferOfflineExtra = true
+            )
+        )
+        assertFalse(
+            OfflineWakeWordEngine.shouldDisablePreferOfflineExtra(
+                errorCode = 13,
+                usingOnDeviceApi = false,
+                preferOfflineExtra = false
+            )
+        )
 
         assertTrue(ZoyaAssistantController.CONTINUOUS_INACTIVITY_TIMEOUT_MS in 8_000L..20_000L)
     }

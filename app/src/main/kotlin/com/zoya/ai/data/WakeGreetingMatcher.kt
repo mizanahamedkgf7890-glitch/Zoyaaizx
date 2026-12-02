@@ -24,10 +24,10 @@ object WakeGreetingMatcher {
 
     fun handsFreeActivationReply(userName: String = "Rehan Boss"): String {
         val cleanName = userName.trim().ifBlank { "Rehan Boss" }
-        return "जी $cleanName, बताइए!"
+        return "जी $cleanName!"
     }
 
-    private const val ZOYA_PATTERN = "(?:zoya|zoia|ज़ोया|जोया)"
+    private const val ZOYA_PATTERN = "(?:zoya|zoia|zoeya|zoiya|joya|ज़ोया|जोया|ज़ोइया|जोइया|जया)"
 
     private val PUNCT_REGEX = Regex("[.,!?।\"'`~:;]+")
     private val MULTI_SPACE_REGEX = Regex("\\s+")

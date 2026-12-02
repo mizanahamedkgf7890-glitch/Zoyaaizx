@@ -9,6 +9,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import com.zoya.ai.data.WakeGreetingMatcher
 import com.zoya.ai.data.WakeWordCommandMatch
 
@@ -32,11 +33,14 @@ class OfflineWakeWordEngine(context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var recognizerUsesOnDeviceApi = false
     private var forceStandardOfflineFallback = false
+    private var preferOfflineExtra = true
     private var isRunning = false
     private var isPaused = false
+    private var isBurstListening = false
     private var isRestartScheduled = false
     private var lastTriggerMs = 0L
     private var consecutiveBusyCount = 0
+    private var latestPartial = ""
 
     private var activeLanguageLocale: String = "en-IN"
     private var onWakeCallback: ((WakeWordCommandMatch) -> Unit)? = null
@@ -48,6 +52,14 @@ class OfflineWakeWordEngine(context: Context) {
         isRestartScheduled = false
         if (isRunning && !isPaused) {
             startBurst()
+        }
+    }
+
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
         }
     }
 
@@ -64,7 +76,8 @@ class OfflineWakeWordEngine(context: Context) {
         val standardAvailable = SpeechRecognizer.isRecognitionAvailable(appContext)
         val label = when {
             onDeviceApi -> "On-Device Neural Engine (API ${Build.VERSION.SDK_INT})"
-            standardAvailable -> "Offline SpeechRecognizer (EXTRA_PREFER_OFFLINE)"
+            standardAvailable && preferOfflineExtra -> "Offline SpeechRecognizer (EXTRA_PREFER_OFFLINE)"
+            standardAvailable -> "Android SpeechRecognizer (Fallback)"
             else -> "Unavailable on device"
         }
         return WakeEngineCapabilities(
@@ -81,32 +94,45 @@ class OfflineWakeWordEngine(context: Context) {
         onStatusChanged: (String) -> Unit,
         onRestricted: (String) -> Unit
     ) {
-        mainHandler.post {
+        runOnMain {
             activeLanguageLocale = languageLocale
             onWakeCallback = onWakeDetected
             onStopCallback = onStopDetected
             onStateChanged = onStatusChanged
             onFatalRestriction = onRestricted
+
+            // Tear down any previous session cleanly so duplicate starts never overlap.
+            mainHandler.removeCallbacks(restartRunnable)
+            isRestartScheduled = false
+            isBurstListening = false
+            latestPartial = ""
+            destroyRecognizer()
+
             forceStandardOfflineFallback = false
+            preferOfflineExtra = true
 
             val caps = inspectCapabilities()
             if (!caps.isAvailable) {
-                onRestricted("Device offline speech recognizer is unavailable.")
-                return@post
+                isRunning = false
+                onRestricted("Device speech recognizer is unavailable.")
+                return@runOnMain
             }
 
             isRunning = true
             isPaused = false
             consecutiveBusyCount = 0
+            Log.i(TAG, "WAKE_WORD_ENGINE_INITIALIZED: mode=${caps.engineLabel}, locale=$activeLanguageLocale")
             onStatusChanged("Listening (${caps.engineLabel})")
             scheduleBurst(40L)
         }
     }
 
     fun pause() {
-        mainHandler.post {
-            if (!isPaused) {
+        runOnMain {
+            if (!isPaused || recognizer != null || isBurstListening || isRestartScheduled) {
                 isPaused = true
+                isBurstListening = false
+                latestPartial = ""
                 mainHandler.removeCallbacks(restartRunnable)
                 isRestartScheduled = false
                 destroyRecognizer()
@@ -115,12 +141,21 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     fun resume(languageLocale: String) {
-        mainHandler.post {
+        runOnMain {
+            val localeChanged = activeLanguageLocale != languageLocale
             activeLanguageLocale = languageLocale
-            if (isRunning && isPaused) {
+            if (isRunning && (isPaused || localeChanged)) {
                 isPaused = false
+                isBurstListening = false
+                latestPartial = ""
                 consecutiveBusyCount = 0
+                mainHandler.removeCallbacks(restartRunnable)
+                isRestartScheduled = false
+                if (localeChanged) {
+                    destroyRecognizer()
+                }
                 val caps = inspectCapabilities()
+                Log.i(TAG, "WAKE_WORD_RESUMED: locale=$activeLanguageLocale, mode=${caps.engineLabel}")
                 onStateChanged?.invoke("Listening (${caps.engineLabel})")
                 scheduleBurst(180L)
             }
@@ -128,10 +163,13 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     fun stop() {
-        mainHandler.post {
+        runOnMain {
             isRunning = false
             isPaused = false
+            isBurstListening = false
+            latestPartial = ""
             forceStandardOfflineFallback = false
+            preferOfflineExtra = true
             mainHandler.removeCallbacks(restartRunnable)
             isRestartScheduled = false
             destroyRecognizer()
@@ -139,7 +177,7 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     private fun scheduleBurst(delayMs: Long) {
-        if (!isRunning || isPaused || isRestartScheduled) return
+        if (!isRunning || isPaused || isRestartScheduled || isBurstListening) return
         isRestartScheduled = true
         mainHandler.postDelayed(restartRunnable, delayMs)
     }
@@ -177,6 +215,24 @@ class OfflineWakeWordEngine(context: Context) {
         return created
     }
 
+    private fun handleRecognizedTranscript(transcript: String, isPartial: Boolean): Boolean {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return false
+
+        val stopPhrase = WakeGreetingMatcher.matchStopCommand(clean)
+        if (stopPhrase != null) {
+            emitStop(stopPhrase)
+            return true
+        }
+
+        val wake = WakeGreetingMatcher.matchWakeOrCommand(clean, enabled = true)
+        if (wake != null && (!isPartial || wake.inlineCommand == null)) {
+            emitWake(wake)
+            return true
+        }
+        return false
+    }
+
     private fun attachRecognitionListener(instance: SpeechRecognizer) {
         instance.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -187,48 +243,53 @@ class OfflineWakeWordEngine(context: Context) {
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (!isRunning || isPaused) return
                 val partial = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
                 if (partial.isEmpty()) return
-
-                val stopPhrase = WakeGreetingMatcher.matchStopCommand(partial)
-                if (stopPhrase != null) {
-                    emitStop(stopPhrase)
-                    return
-                }
-
-                val wake = WakeGreetingMatcher.matchWakeOrCommand(partial, enabled = true)
-                if (wake != null && wake.inlineCommand == null) {
-                    emitWake(wake)
-                }
+                latestPartial = partial
+                handleRecognizedTranscript(partial, isPartial = true)
             }
 
             override fun onResults(results: Bundle?) {
+                isBurstListening = false
                 consecutiveBusyCount = 0
+                if (!isRunning || isPaused) return
+
                 val transcript = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                     ?.trim()
                     .orEmpty()
-                if (transcript.isNotEmpty()) {
-                    val stopPhrase = WakeGreetingMatcher.matchStopCommand(transcript)
-                    if (stopPhrase != null) {
-                        emitStop(stopPhrase)
-                        return
-                    }
-                    val wake = WakeGreetingMatcher.matchWakeOrCommand(transcript, enabled = true)
-                    if (wake != null) {
-                        emitWake(wake)
-                        return
-                    }
+                    .ifEmpty { latestPartial }
+                latestPartial = ""
+
+                if (handleRecognizedTranscript(transcript, isPartial = false)) {
+                    return
                 }
                 scheduleBurst(IDLE_RELISTEN_DELAY_MS)
             }
 
             override fun onError(error: Int) {
+                isBurstListening = false
+                if (!isRunning || isPaused) return
+
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    val pendingPartial = latestPartial
+                    latestPartial = ""
+                    if (pendingPartial.isNotEmpty() && handleRecognizedTranscript(pendingPartial, isPartial = false)) {
+                        return
+                    }
+                    consecutiveBusyCount = 0
+                    scheduleBurst(IDLE_RELISTEN_DELAY_MS)
+                    return
+                }
+
+                latestPartial = ""
+
                 if (shouldFallbackToStandardOffline(error, recognizerUsesOnDeviceApi) &&
                     SpeechRecognizer.isRecognitionAvailable(appContext)
                 ) {
@@ -236,6 +297,14 @@ class OfflineWakeWordEngine(context: Context) {
                     destroyRecognizer()
                     onStateChanged?.invoke("Switched to Offline SpeechRecognizer")
                     scheduleBurst(240L)
+                    return
+                }
+
+                if (shouldDisablePreferOfflineExtra(error, recognizerUsesOnDeviceApi, preferOfflineExtra)) {
+                    preferOfflineExtra = false
+                    destroyRecognizer()
+                    onStateChanged?.invoke("Listening via Android SpeechRecognizer")
+                    scheduleBurst(320L)
                     return
                 }
 
@@ -261,12 +330,6 @@ class OfflineWakeWordEngine(context: Context) {
                         destroyRecognizer()
                         scheduleBurst(550L)
                     }
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        consecutiveBusyCount = 0
-                        // Reuse the existing recognizer instance to save RAM and binder churn.
-                        scheduleBurst(IDLE_RELISTEN_DELAY_MS)
-                    }
                     else -> {
                         destroyRecognizer()
                         scheduleBurst(1100L)
@@ -277,37 +340,42 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     private fun startBurst() {
-        if (!isRunning || isPaused) return
+        if (!isRunning || isPaused || isBurstListening) return
 
         val ready = ensureRecognizer()
         if (ready == null) {
             isRunning = false
-            onFatalRestriction?.invoke("Offline SpeechRecognizer service could not be created.")
+            onFatalRestriction?.invoke("SpeechRecognizer service could not be created.")
             return
         }
         val (instance, isOnDeviceApi) = ready
 
+        latestPartial = ""
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLanguageLocale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOfflineExtra)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
             if (isOnDeviceApi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 putExtra(RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION, true)
             }
         }
 
         try {
+            isBurstListening = true
             instance.startListening(intent)
+            Log.i(TAG, "WAKE_WORD_LISTENING: locale=$activeLanguageLocale, onDevice=$isOnDeviceApi")
         } catch (ex: SecurityException) {
+            isBurstListening = false
             isRunning = false
             destroyRecognizer()
             onFatalRestriction?.invoke("Android blocked background microphone start: ${ex.message ?: "Restricted"}")
         } catch (_: Exception) {
+            isBurstListening = false
             destroyRecognizer()
             scheduleBurst(1400L)
         }
@@ -317,6 +385,7 @@ class OfflineWakeWordEngine(context: Context) {
         val now = System.currentTimeMillis()
         if (now - lastTriggerMs < 2000L) return
         lastTriggerMs = now
+        Log.i(TAG, "WAKE_WORD_DETECTED: phrase=${match.triggerPhrase}, inlineCommand=${match.inlineCommand != null}")
         pause()
         onWakeCallback?.invoke(match)
     }
@@ -330,6 +399,7 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     private fun destroyRecognizer() {
+        isBurstListening = false
         try {
             recognizer?.cancel()
             recognizer?.destroy()
@@ -341,6 +411,7 @@ class OfflineWakeWordEngine(context: Context) {
     }
 
     companion object {
+        private const val TAG = "ZoyaWakeEngine"
         const val IDLE_RELISTEN_DELAY_MS = 220L
         private const val ERROR_SERVER_DISCONNECTED_CODE = 11
         private const val ERROR_LANGUAGE_NOT_SUPPORTED_CODE = 12
@@ -350,6 +421,22 @@ class OfflineWakeWordEngine(context: Context) {
         fun shouldFallbackToStandardOffline(errorCode: Int, usingOnDeviceApi: Boolean): Boolean {
             if (!usingOnDeviceApi) return false
             return errorCode == SpeechRecognizer.ERROR_SERVER ||
+                errorCode == SpeechRecognizer.ERROR_NETWORK ||
+                errorCode == ERROR_SERVER_DISCONNECTED_CODE ||
+                errorCode == ERROR_LANGUAGE_NOT_SUPPORTED_CODE ||
+                errorCode == ERROR_LANGUAGE_UNAVAILABLE_CODE ||
+                errorCode == ERROR_CANNOT_CHECK_SUPPORT_CODE
+        }
+
+        fun shouldDisablePreferOfflineExtra(
+            errorCode: Int,
+            usingOnDeviceApi: Boolean,
+            preferOfflineExtra: Boolean
+        ): Boolean {
+            if (usingOnDeviceApi || !preferOfflineExtra) return false
+            return errorCode == SpeechRecognizer.ERROR_NETWORK ||
+                errorCode == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                errorCode == SpeechRecognizer.ERROR_SERVER ||
                 errorCode == ERROR_SERVER_DISCONNECTED_CODE ||
                 errorCode == ERROR_LANGUAGE_NOT_SUPPORTED_CODE ||
                 errorCode == ERROR_LANGUAGE_UNAVAILABLE_CODE ||

@@ -127,13 +127,13 @@ object ContactCallManager {
 
     fun isVoiceConfirmationPositive(transcript: String): Boolean {
         val clean = transcript.trim().lowercase(Locale.ROOT)
-        return Regex("^(?:yes|yeah|yep|haan|ha|han|ji|ji haan|ok|okay|confirm|call|call karo|laga do|theek hai|sure|हाँ|हां|जी|जी हाँ|जी हां|कॉल करो|लगा दो|ठीक है)\\b")
+        return Regex("^(?:yes|yeah|yep|haan|ha|han|ji haan|ji हां|जी हाँ|जी हां|जी|ji|ok|okay|confirm|call karo|call|laga do|theek hai|sure|हाँ|हां|कॉल करो|लगा दो|ठीक है)(?=$|[\\s,.!?।])")
             .containsMatchIn(clean)
     }
 
     fun isVoiceConfirmationNegative(transcript: String): Boolean {
         val clean = transcript.trim().lowercase(Locale.ROOT)
-        return Regex("^(?:no|nope|nahi|mat|cancel|stop|band karo|rehne do|dont|don't|नहीं|नही|मत|कैंसल|बंद करो|रुको)\\b")
+        return Regex("^(?:no|nope|nahi|mat|cancel|stop|band karo|rehne do|dont|don't|नहीं|नही|मत|कैंसल|बंद करो|रुको)(?=$|[\\s,.!?।])")
             .containsMatchIn(clean)
     }
 

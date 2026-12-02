@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import com.zoya.ai.model.ZoyaLanguage
 
 class SpeechRecognitionManager(context: Context) {
@@ -17,6 +18,7 @@ class SpeechRecognitionManager(context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var latestPartial: String = ""
     private var hasDeliveredTerminalEvent = false
+    private var isListeningActive = false
     private var listenStartNanoMs: Long = 0L
     private var speechEndNanoMs: Long = 0L
 
@@ -26,6 +28,14 @@ class SpeechRecognitionManager(context: Context) {
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(appContext)
 
+    private fun runOnMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     fun startListening(
         language: ZoyaLanguage,
         onReady: () -> Unit,
@@ -34,10 +44,10 @@ class SpeechRecognitionManager(context: Context) {
         onFinalTranscript: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        mainHandler.post {
+        runOnMain {
             if (!isAvailable()) {
                 onError("Speech recognition service is not available on this device.")
-                return@post
+                return@runOnMain
             }
 
             destroyInternal()
@@ -46,7 +56,13 @@ class SpeechRecognitionManager(context: Context) {
             listenStartNanoMs = System.nanoTime() / 1_000_000L
             speechEndNanoMs = 0L
 
-            val instance = SpeechRecognizer.createSpeechRecognizer(appContext)
+            val instance = try {
+                SpeechRecognizer.createSpeechRecognizer(appContext)
+            } catch (ex: Exception) {
+                hasDeliveredTerminalEvent = true
+                onError("Failed to initialize SpeechRecognizer: ${ex.message ?: "Unavailable"}")
+                return@runOnMain
+            }
             recognizer = instance
 
             instance.setRecognitionListener(object : RecognitionListener {
@@ -76,6 +92,7 @@ class SpeechRecognitionManager(context: Context) {
                 }
 
                 override fun onError(error: Int) {
+                    isListeningActive = false
                     if (hasDeliveredTerminalEvent) return
                     val message = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
@@ -102,6 +119,7 @@ class SpeechRecognitionManager(context: Context) {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    isListeningActive = false
                     if (hasDeliveredTerminalEvent) return
                     hasDeliveredTerminalEvent = true
                     recordLatencyNow()
@@ -140,36 +158,58 @@ class SpeechRecognitionManager(context: Context) {
             }
 
             try {
+                isListeningActive = true
                 instance.startListening(intent)
+                Log.i(TAG, "SPEECH_RECOGNITION_STARTED: locale=${language.speechLocale}")
             } catch (ex: Exception) {
+                isListeningActive = false
                 hasDeliveredTerminalEvent = true
+                destroyInternal()
                 onError("Failed to start microphone recognition: ${ex.message ?: "Unknown error"}")
             }
         }
     }
 
     fun stopListening() {
-        mainHandler.post {
-            recognizer?.stopListening()
+        runOnMain {
+            isListeningActive = false
+            try {
+                recognizer?.stopListening()
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun cancel() {
-        mainHandler.post {
+        runOnMain {
             hasDeliveredTerminalEvent = true
-            recognizer?.cancel()
+            isListeningActive = false
+            try {
+                recognizer?.cancel()
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun destroy() {
-        mainHandler.post {
+        runOnMain {
             destroyInternal()
         }
     }
 
     private fun destroyInternal() {
         hasDeliveredTerminalEvent = true
-        recognizer?.destroy()
-        recognizer = null
+        isListeningActive = false
+        try {
+            recognizer?.cancel()
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        } finally {
+            recognizer = null
+        }
+    }
+
+    private companion object {
+        private const val TAG = "ZoyaSpeechRecognizer"
     }
 }

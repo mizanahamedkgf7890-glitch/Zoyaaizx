@@ -29,9 +29,11 @@ class CompanionFeaturesTest {
         assertTrue(appEn is ParsedVoiceCommand.LaunchApp)
         assertEquals("WhatsApp", (appEn as ParsedVoiceCommand.LaunchApp).appQuery)
 
-        val appHi = CompanionActionRouter.parseCommand("Settings kholo")
+        assertTrue(CompanionActionRouter.parseCommand("Settings kholo") is ParsedVoiceCommand.OpenSettings)
+
+        val appHi = CompanionActionRouter.parseCommand("Calculator kholo")
         assertTrue(appHi is ParsedVoiceCommand.LaunchApp)
-        assertEquals("Settings", (appHi as ParsedVoiceCommand.LaunchApp).appQuery)
+        assertEquals("Calculator", (appHi as ParsedVoiceCommand.LaunchApp).appQuery)
 
         val mem = CompanionActionRouter.parseCommand("Remember that I prefer Kotlin and Jetpack Compose")
         assertTrue(mem is ParsedVoiceCommand.SaveMemoryCandidate)

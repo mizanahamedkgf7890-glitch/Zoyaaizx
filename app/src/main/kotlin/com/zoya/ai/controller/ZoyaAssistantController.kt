@@ -118,6 +118,7 @@ class ZoyaAssistantController private constructor(
     private var continuousTurnsCount = 0
     private var continuousSilenceRetries = 0
     private var continuousBusyRetries = 0
+    private var lastWakeServiceStartAttemptMs = 0L
     private var lastWakeTriggerAtMs = 0L
     private var lastWakePhraseNorm = ""
     private var lastTranscriptNorm = ""
@@ -523,7 +524,7 @@ class ZoyaAssistantController private constructor(
             return
         }
 
-        if (!hasAudioPermission || !hasNotificationPermission) {
+        if (!hasAudioPermission) {
             requestPermissions()
             return
         }
@@ -533,14 +534,27 @@ class ZoyaAssistantController private constructor(
         startWakeWordServiceInternal()
     }
 
+    fun onWakePermissionDenied() {
+        refreshSystemStatuses()
+        updateWakeServiceStatus(false, "Microphone permission required")
+        reportWakeRestriction(
+            "Hands-free \"Hello Zoya\" / \"Hey Zoya\" needs Microphone permission. Grant Mic permission in Settings or tap the Mic button."
+        )
+    }
+
     private fun startWakeWordServiceInternal() {
+        if (_uiState.value.system.isWakeServiceRunning) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWakeServiceStartAttemptMs < 1_200L) return
+        lastWakeServiceStartAttemptMs = now
+
         val startIntent = Intent(app, WakeWordForegroundService::class.java).apply {
             action = WakeWordForegroundService.ACTION_START
         }
         try {
             ContextCompat.startForegroundService(app, startIntent)
             reportWakeRestriction(null)
-            updateWakeServiceStatus(true, "Listening for Hey Zoya")
+            updateWakeServiceStatus(true, "Listening for \"Hello Zoya\" / \"Hey Zoya\"")
         } catch (ex: Exception) {
             updateWakeServiceStatus(false, "Restricted by OS")
             reportWakeRestriction(

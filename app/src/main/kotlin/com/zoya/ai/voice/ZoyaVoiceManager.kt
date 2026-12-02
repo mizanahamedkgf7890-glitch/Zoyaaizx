@@ -68,7 +68,7 @@ class ZoyaVoiceManager private constructor(
                     // completes. Keep the utterance pending until a ready snapshot arrives.
                     pendingFallbackUtterance = null
                     val readySnapshot = snapshot.copy(
-                        fallbackNotice = "Temporary fallback TTS engine active. Your preferred voice stays saved."
+                        fallbackNotice = "Temporary fallback TTS engine active. Your preferred voice stays preserved."
                     )
                     latestSnapshot = readySnapshot
                     onStateListener?.invoke(currentSettings, readySnapshot)

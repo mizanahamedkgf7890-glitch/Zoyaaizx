@@ -54,14 +54,14 @@ class WakeWordForegroundService : Service() {
 
         if (intent?.action == ACTION_STOP) {
             wakePrefs.edit().putBoolean(KEY_USER_ENABLED, false).apply()
-            stopWakeService("Stopped by user", restrictionNotice = null)
+            stopWakeServiceSafely("Stopped by user", restrictionNotice = null)
             return START_NOT_STICKY
         }
 
         if (intent?.action == ACTION_START) {
             wakePrefs.edit().putBoolean(KEY_USER_ENABLED, true).apply()
         } else if (!wakePrefs.getBoolean(KEY_USER_ENABLED, false)) {
-            stopSelf()
+            stopWakeServiceSafely("Stopped", restrictionNotice = null)
             return START_NOT_STICKY
         }
 
@@ -71,20 +71,25 @@ class WakeWordForegroundService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasMic) {
-            controller.reportWakeRestriction(
-                "Microphone permission is required for \"Hey Zoya\" listening. Grant mic access in app settings."
-            )
-            stopWakeService("Microphone permission required", restrictionNotice = null)
+            val msg = "Microphone permission is required for \"Hello Zoya\" / \"Hey Zoya\" listening. Grant mic access in app settings."
+            controller.reportWakeRestriction(msg)
+            stopWakeServiceSafely("Microphone permission required", restrictionNotice = msg)
             return START_NOT_STICKY
         }
 
         val caps = wakeEngine.inspectCapabilities()
         controller.updateWakeEngineLabel(caps.engineLabel)
         if (!caps.isAvailable) {
-            val msg = "No offline SpeechRecognizer engine found on this device. Install or update Google Speech Services."
+            val msg = "No SpeechRecognizer engine found on this device. Install or update Google Speech Services."
             controller.reportWakeRestriction(msg)
-            stopWakeService("Offline recognizer unavailable", restrictionNotice = msg)
+            stopWakeServiceSafely("Speech recognizer unavailable", restrictionNotice = msg)
             return START_NOT_STICKY
+        }
+
+        if (isServiceActive) {
+            controller.updateWakeServiceStatus(true, "Listening for \"Hello Zoya\" / \"Hey Zoya\"")
+            updateNotification("Listening for \"Hello Zoya\" / \"Hey Zoya\" (${caps.engineLabel})")
+            return START_STICKY
         }
 
         val notification = buildNotification("Listening for \"Hello Zoya\" / \"Hey Zoya\" (${caps.engineLabel})")
@@ -146,6 +151,7 @@ class WakeWordForegroundService : Service() {
                 if (!isServiceActive) return@collectLatest
 
                 val shouldPauseWake = ui.system.isContinuousConversation ||
+                    ui.isWakeGreeting ||
                     ui.state == ZoyaState.LISTENING ||
                     ui.state == ZoyaState.THINKING ||
                     ui.state == ZoyaState.SPEAKING
@@ -175,6 +181,33 @@ class WakeWordForegroundService : Service() {
         }
     }
 
+    private fun stopWakeServiceSafely(reason: String, restrictionNotice: String?) {
+        if (!isServiceActive) {
+            try {
+                val standbyNotif = buildNotification("ZOYA AI · Standby")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val hasMic = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasMic) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            standbyNotif,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, standbyNotif)
+                    }
+                } else {
+                    startForeground(NOTIFICATION_ID, standbyNotif)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        stopWakeService(reason, restrictionNotice)
+    }
+
     private fun stopWakeService(reason: String, restrictionNotice: String?) {
         isServiceActive = false
         stateObserverJob?.cancel()
@@ -183,7 +216,10 @@ class WakeWordForegroundService : Service() {
         if (restrictionNotice != null) {
             controller.reportWakeRestriction(restrictionNotice)
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
         stopSelf()
     }
 

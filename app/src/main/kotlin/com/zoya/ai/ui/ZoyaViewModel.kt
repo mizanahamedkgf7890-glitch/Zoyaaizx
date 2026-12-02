@@ -164,4 +164,5 @@ class ZoyaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetConversation() = controller.resetConversation()
     fun onPermissionDenied() = controller.onPermissionDenied()
+    fun onWakePermissionDenied() = controller.onWakePermissionDenied()
 }

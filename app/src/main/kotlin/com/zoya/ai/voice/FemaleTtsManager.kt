@@ -101,6 +101,17 @@ class FemaleTtsManager(
         val onError: (String) -> Unit
     )
 
+    private data class PendingInitSpeak(
+        val text: String,
+        val language: ZoyaLanguage,
+        val settings: VoiceSettings,
+        val expression: AnimeExpression,
+        val excludeVoiceIds: Set<String>,
+        val callbacks: UtteranceCallbacks
+    )
+
+    private var pendingInitSpeak: PendingInitSpeak? = null
+
     private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
@@ -135,6 +146,8 @@ class FemaleTtsManager(
             val targetLabel = currentEnginePackage ?: "System Default TTS"
             val message =
                 "Android TTS engine ($targetLabel) failed to initialize (code $status). Select another TTS engine in ZOYA Settings or check Android Text-to-Speech settings."
+            val failedPending = pendingInitSpeak
+            pendingInitSpeak = null
             mainHandler.post {
                 onInventorySnapshot(
                     TtsInventorySnapshot(
@@ -148,6 +161,7 @@ class FemaleTtsManager(
                         fallbackNotice = message
                     )
                 )
+                failedPending?.callbacks?.onError?.invoke(message)
             }
             return
         }
@@ -214,6 +228,23 @@ class FemaleTtsManager(
         }
 
         refreshVoiceInventory(latestLanguage, latestSettings)
+        val queued = pendingInitSpeak
+        pendingInitSpeak = null
+        if (queued != null) {
+            mainHandler.post {
+                speak(
+                    text = queued.text,
+                    language = queued.language,
+                    settings = queued.settings,
+                    expression = queued.expression,
+                    excludeVoiceIds = queued.excludeVoiceIds,
+                    onStart = queued.callbacks.onStart,
+                    onWordBoundary = queued.callbacks.onWordBoundary,
+                    onDone = queued.callbacks.onDone,
+                    onError = queued.callbacks.onError
+                )
+            }
+        }
     }
 
     fun switchEngine(enginePackage: String?, language: ZoyaLanguage, settings: VoiceSettings) {
@@ -315,12 +346,20 @@ class FemaleTtsManager(
 
         val engine = tts
         if (!isInitialized || engine == null) {
+            pendingInitSpeak = PendingInitSpeak(
+                text = text,
+                language = language,
+                settings = settings,
+                expression = expression,
+                excludeVoiceIds = excludeVoiceIds,
+                callbacks = UtteranceCallbacks(onStart, onWordBoundary, onDone, onError)
+            )
             if (tts == null) {
                 ensureEngineReady(language, settings)
             }
-            onError("Text-to-Speech engine is initializing. Please retry in a moment.")
             return
         }
+        pendingInitSpeak = null
 
         val cleanText = GeminiPayloadCodec.stripEmojisForTts(GeminiPayloadCodec.sanitizeForSpeech(text))
         if (cleanText.isEmpty()) {
@@ -603,6 +642,7 @@ class FemaleTtsManager(
     }
 
     fun stop() {
+        pendingInitSpeak = null
         clearUtteranceTracking()
         abandonAudioFocus()
         try {
@@ -612,6 +652,7 @@ class FemaleTtsManager(
     }
 
     fun shutdown() {
+        pendingInitSpeak = null
         clearUtteranceTracking()
         abandonAudioFocus()
         try {
@@ -636,15 +677,18 @@ class FemaleTtsManager(
 
     private fun requestAudioFocus(): Boolean {
         val manager = audioManager ?: return true
+        abandonAudioFocus()
         return try {
             val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(ttsAudioAttributes)
                 .setAcceptsDelayedFocusGain(false)
                 .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
-            activeFocusRequest = request
-            manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            val granted = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            activeFocusRequest = if (granted) request else null
+            granted
         } catch (_: Exception) {
+            activeFocusRequest = null
             false
         }
     }
@@ -744,7 +788,7 @@ class FemaleTtsManager(
                         resolvedVoiceId = backupVoice.name,
                         activeLabel = formatVoiceLabel(backupVoice),
                         resolvedVoiceName = friendlyVoiceName(backupVoice.name, backupVoice.locale.toLanguageTag()),
-                        fallbackNotice = "Temporary fallback voice active (${friendlyVoiceName(backupVoice.name, backupVoice.locale.toLanguageTag())}). Your preferred voice stays saved."
+                        fallbackNotice = "Temporary fallback voice active (${friendlyVoiceName(backupVoice.name, backupVoice.locale.toLanguageTag())}). Your preferred voice stays preserved."
                     )
                 }
             }
@@ -932,7 +976,7 @@ class FemaleTtsManager(
                         resolvedVoiceId = backup.id,
                         autoLockedVoiceId = null,
                         activeLabel = "$label (${backup.localeTag})",
-                        fallbackNotice = "Temporary fallback voice active ($label). Your preferred voice stays saved.",
+                        fallbackNotice = "Temporary fallback voice active ($label). Your preferred voice stays preserved.",
                         languageSupported = doesVoiceSupportLocale(backup.localeTag, preferredLocaleTag),
                         resolvedVoiceName = label
                     )
@@ -944,10 +988,11 @@ class FemaleTtsManager(
                 if (locked != null) {
                     val supportsLang = doesVoiceSupportLocale(locked.localeTag, preferredLocaleTag)
                     val friendly = friendlyVoiceName(locked.id, locked.localeTag)
+                    val activeVoiceDesc = if (voiceLocked) "locked female voice" else "preferred female voice"
                     val notice = if (supportsLang) {
                         null
                     } else {
-                        "Selected voice ($friendly) is configured for ${locked.localeTag} and may not natively support $preferredLocaleTag. Keeping your preferred female voice active."
+                        "Selected voice ($friendly) is configured for ${locked.localeTag} and may not natively support $preferredLocaleTag. Keeping your $activeVoiceDesc active."
                     }
                     return VoiceLockResolution(
                         resolvedVoiceId = locked.id,
