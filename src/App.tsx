@@ -38,7 +38,9 @@ import {
   calculateCooldownSeconds,
   emergencyUnlockVoiceSettings,
   formatHindiCooldownMessage,
-  releaseVoiceLockOnError,
+  formatHindiNetworkErrorMessage,
+  formatHindiTimeoutErrorMessage,
+  formatHindiVoiceLockPreservedNotice,
   resetVoiceEngineSettings,
   resolveVoiceTtsPlan,
   type FallbackEngineKind,
@@ -497,13 +499,12 @@ export default function App() {
     [clearCooldownTimer]
   );
 
-  const autoReleaseVoiceLock = useCallback((reason: string) => {
-    setVoiceSettings((prev) => {
-      if (!prev.voiceLocked) return prev;
-      return releaseVoiceLockOnError(prev);
-    });
+  const notifyVoiceLockPreserved = useCallback((reason: string) => {
+    if (!voiceSettingsRef.current.voiceLocked) {
+      return;
+    }
     setVoiceFallbackNotice(
-      `Voice Lock को सुरक्षा के लिए ऑटो-रिलीज़ किया गया (${reason}) — आपकी पसंदीदा आवाज़ (${voiceSettingsRef.current.selectedVoiceId}) सुरक्षित है।`
+      formatHindiVoiceLockPreservedNotice(voiceSettingsRef.current.selectedVoiceId, reason)
     );
   }, []);
 
@@ -921,7 +922,7 @@ export default function App() {
           } catch {
             // Ignore cleanup errors
           }
-          autoReleaseVoiceLock("Device TTS timeout");
+          notifyVoiceLockPreserved("Device TTS timeout");
           setIsTestingVoice(false);
           setOrbState("idle");
           setPlaybackState("paused");
@@ -992,7 +993,7 @@ export default function App() {
         clearSpeechWatchdog();
         stopAudioMeter();
         autoListenAfterSpeechRef.current = false;
-        autoReleaseVoiceLock(`Device TTS ${ev.error || "error"}`);
+        notifyVoiceLockPreserved(`Device TTS ${ev.error || "error"}`);
         const errMsg = `Device TTS error: ${ev.error || "blocked"}`;
         setIsTestingVoice(false);
         setPlaybackState("error");
@@ -1009,14 +1010,14 @@ export default function App() {
         window.speechSynthesis.resume();
       } catch (speakErr) {
         clearSpeechWatchdog();
-        autoReleaseVoiceLock("Device TTS exception");
+        notifyVoiceLockPreserved("Device TTS exception");
         setIsTestingVoice(false);
         setPlaybackState("error");
         setOrbState("error");
         setStatusDetail(speakErr instanceof Error ? speakErr.message : "Device TTS failed cleanly.");
       }
     },
-    [autoReleaseVoiceLock, clearSpeechWatchdog, patchDebug, stopAudioMeter]
+    [clearSpeechWatchdog, notifyVoiceLockPreserved, patchDebug, stopAudioMeter]
   );
 
   const playHtmlAudioFallback = useCallback(
@@ -1133,8 +1134,8 @@ export default function App() {
       });
 
       const handleGeminiTtsFailure = (errMsg: string, isRateLimited: boolean, retryAfterSec?: number) => {
-        // Never permanently lock the selected voice — release lock automatically on error
-        autoReleaseVoiceLock(isRateLimited ? "429 Rate Limit" : errMsg);
+        // Permanent Voice Lock: preserve locked voice & selectedVoiceId across 429/errors/timeouts
+        notifyVoiceLockPreserved(isRateLimited ? "429 Rate Limit" : errMsg);
 
         if (isRateLimited) {
           startRateLimitCooldown(retryAfterSec);
@@ -1163,7 +1164,7 @@ export default function App() {
       const timeoutHandle = window.setTimeout(() => {
         timedOut = true;
         controller.abort("timeout");
-      }, 25000);
+      }, 30000);
 
       try {
         let lastErrMsg = "Gemini TTS unavailable";
@@ -1181,7 +1182,8 @@ export default function App() {
             body: JSON.stringify({
               text: replyText,
               voiceName: voiceCandidate,
-              allowVoiceFallback: activeSettings.autoVoiceFallback,
+              voiceLocked: activeSettings.voiceLocked,
+              allowVoiceFallback: !activeSettings.voiceLocked && activeSettings.autoVoiceFallback,
             }),
           });
 
@@ -1214,8 +1216,8 @@ export default function App() {
             break;
           }
 
-          lastErrMsg = data.error || `TTS HTTP ${ttsRes.status}`;
-          if (data.triedFallbackVoice) {
+          lastErrMsg = data.hindiStatus || data.error || `TTS HTTP ${ttsRes.status}`;
+          if (data.triedFallbackVoice || activeSettings.voiceLocked) {
             break;
           }
         }
@@ -1260,10 +1262,12 @@ export default function App() {
           return;
         }
         const errMsg = timedOut
-          ? "TTS request timed out"
-          : err instanceof Error
-            ? err.message
-            : "Network error during TTS";
+          ? formatHindiTimeoutErrorMessage(activeSettings.selectedVoiceId, activeSettings.voiceLocked)
+          : err instanceof TypeError || (err instanceof Error && /fetch|network/i.test(err.message))
+            ? formatHindiNetworkErrorMessage(activeSettings.selectedVoiceId, activeSettings.voiceLocked)
+            : err instanceof Error
+              ? err.message
+              : "Network error during TTS";
         patchDebug({ ttsStatus: `Error: ${errMsg}` });
         handleGeminiTtsFailure(errMsg, false);
       } finally {
@@ -1275,9 +1279,9 @@ export default function App() {
       }
     },
     [
-      autoReleaseVoiceLock,
       cooldownRemainingSec,
       ensureUnlockedAudioContext,
+      notifyVoiceLockPreserved,
       patchDebug,
       playHtmlAudioFallback,
       resetRateLimitStreakOnSuccess,
@@ -1398,7 +1402,7 @@ export default function App() {
       const respondTimeoutHandle = window.setTimeout(() => {
         respondTimedOut = true;
         apiController.abort("timeout");
-      }, 25000);
+      }, 32000);
 
       try {
         const respondRes = await fetch("/api/zoya/respond", {
@@ -1426,6 +1430,7 @@ export default function App() {
 
         if (respondRes.status === 429 || respondData.code === "RATE_LIMIT_429") {
           voiceApiInFlightRef.current = false;
+          notifyVoiceLockPreserved("429 Rate Limit");
           startRateLimitCooldown(respondData.retryAfterSec, async () => {
             setOrbState("thinking");
             try {
@@ -1443,8 +1448,29 @@ export default function App() {
         }
 
         if (!respondRes.ok || !respondData.reply) {
+          if (respondRes.status === 504 || respondData.code === "GEMINI_TIMEOUT") {
+            notifyVoiceLockPreserved("Gemini response timeout");
+            throw new Error(
+              respondData.hindiStatus ||
+                formatHindiTimeoutErrorMessage(
+                  voiceSettingsRef.current.selectedVoiceId,
+                  voiceSettingsRef.current.voiceLocked
+                )
+            );
+          }
+          if (respondData.code === "NETWORK_ERROR" || respondRes.status === 503) {
+            notifyVoiceLockPreserved(respondData.code ?? "Service unavailable");
+            throw new Error(
+              respondData.hindiStatus ||
+                formatHindiNetworkErrorMessage(
+                  voiceSettingsRef.current.selectedVoiceId,
+                  voiceSettingsRef.current.voiceLocked
+                )
+            );
+          }
           throw new Error(
-            `Gemini failed (HTTP ${respondRes.status}): ${respondData.error || "Empty response"}`
+            respondData.hindiStatus ||
+              `Gemini failed (HTTP ${respondRes.status}): ${respondData.error || "Empty response"}`
           );
         }
 
@@ -1475,8 +1501,25 @@ export default function App() {
           return;
         }
         if (respondTimedOut) {
-          autoReleaseVoiceLock("Gemini response timeout");
-          throw new Error("Gemini response timed out. Please try again.");
+          notifyVoiceLockPreserved("Gemini response timeout");
+          throw new Error(
+            formatHindiTimeoutErrorMessage(
+              voiceSettingsRef.current.selectedVoiceId,
+              voiceSettingsRef.current.voiceLocked
+            )
+          );
+        }
+        if (
+          respondErr instanceof TypeError ||
+          (respondErr instanceof Error && /failed to fetch|networkerror|network request failed/i.test(respondErr.message))
+        ) {
+          notifyVoiceLockPreserved("Network unavailable");
+          throw new Error(
+            formatHindiNetworkErrorMessage(
+              voiceSettingsRef.current.selectedVoiceId,
+              voiceSettingsRef.current.voiceLocked
+            )
+          );
         }
         throw respondErr;
       } finally {
@@ -1488,7 +1531,7 @@ export default function App() {
       }
     },
     [
-      autoReleaseVoiceLock,
+      notifyVoiceLockPreserved,
       patchDebug,
       resetRateLimitStreakOnSuccess,
       startRateLimitCooldown,
@@ -1710,7 +1753,7 @@ export default function App() {
         const sttTimeoutHandle = window.setTimeout(() => {
           sttTimedOut = true;
           sttController.abort("timeout");
-        }, 25000);
+        }, 32000);
         try {
           const transcribeRes = await fetch("/api/zoya/transcribe", {
             method: "POST",
@@ -1730,8 +1773,20 @@ export default function App() {
             return;
           }
           if (sttTimedOut) {
-            autoReleaseVoiceLock("Transcription timeout");
-            throw new Error("Voice transcription timed out. Please try speaking again.");
+            notifyVoiceLockPreserved("Transcription timeout");
+            throw new Error("आवाज़ समझने में समय लग रहा है (Timeout)। कृपया फिर से बोलकर प्रयास करें।");
+          }
+          if (
+            sttErr instanceof TypeError ||
+            (sttErr instanceof Error && /failed to fetch|networkerror|network request failed/i.test(sttErr.message))
+          ) {
+            notifyVoiceLockPreserved("Network unavailable");
+            throw new Error(
+              formatHindiNetworkErrorMessage(
+                voiceSettingsRef.current.selectedVoiceId,
+                voiceSettingsRef.current.voiceLocked
+              )
+            );
           }
           throw sttErr;
         } finally {
@@ -1743,6 +1798,7 @@ export default function App() {
         }
 
         if (transcribeStatus === 429 || transcribeData.code === "RATE_LIMIT_429") {
+          notifyVoiceLockPreserved("429 Rate Limit");
           startRateLimitCooldown(transcribeData.retryAfterSec);
           setOrbState("error");
           setAudioLevel(0);
@@ -1755,7 +1811,8 @@ export default function App() {
 
         if (!transcribeOk) {
           throw new Error(
-            `Transcription failed (HTTP ${transcribeStatus}): ${transcribeData.error || "Unknown error"}`
+            transcribeData.hindiStatus ||
+              `Transcription failed (HTTP ${transcribeStatus}): ${transcribeData.error || "Unknown error"}`
           );
         }
 
@@ -1783,9 +1840,9 @@ export default function App() {
       }
     },
     [
-      autoReleaseVoiceLock,
       ensureUnlockedAudioContext,
       handleRecognizedTranscript,
+      notifyVoiceLockPreserved,
       patchDebug,
       resetRateLimitStreakOnSuccess,
       startBrowserSpeechRecognitionFallback,
@@ -2602,7 +2659,7 @@ export default function App() {
                           {voiceSettings.selectedEngine === "gemini"
                             ? "Gemini Neural TTS"
                             : "Device Fallback TTS"} ·{" "}
-                          {voiceSettings.voiceLocked ? "Voice Lock ON (Auto-Release)" : "Unlocked"} ·{" "}
+                          {voiceSettings.voiceLocked ? "Voice Lock ON (Permanent)" : "Unlocked"} ·{" "}
                           {voiceSettings.autoVoiceFallback ? "Auto Fallback ON" : "Auto Fallback OFF"}
                         </p>
                       </div>
@@ -2630,7 +2687,7 @@ export default function App() {
                         <div>
                           <p className="text-xs font-medium text-white">Auto Voice Fallback</p>
                           <p className="text-[10px] text-slate-300">
-                            Zephyr → Kore → Device TTS on error or 429
+                            Temporary fallback on error/429 (keeps locked preference)
                           </p>
                         </div>
                         <input
@@ -2650,7 +2707,7 @@ export default function App() {
                         <div>
                           <p className="text-xs font-medium text-white">Voice Lock</p>
                           <p className="text-[10px] text-slate-300">
-                            Auto-releases on TTS error or timeout
+                            Keeps selected female voice permanently locked until turned off
                           </p>
                         </div>
                         <input

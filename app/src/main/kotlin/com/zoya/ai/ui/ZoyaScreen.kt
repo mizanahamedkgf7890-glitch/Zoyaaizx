@@ -1062,7 +1062,7 @@ fun ZoyaScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Voice Engine & Recovery Settings", color = CyanRim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            text = "Voice Lock: ${if (uiState.voiceSettings.voiceLocked) "ON (Auto-Releases on Error)" else "OFF"} · Fallback: ${if (uiState.voiceSettings.autoVoiceFallback) "ON" else "OFF"}",
+                                            text = "Voice Lock: ${if (uiState.voiceSettings.voiceLocked) "ON (Permanent)" else "OFF"} · Fallback: ${if (uiState.voiceSettings.autoVoiceFallback) "ON" else "OFF"}",
                                             color = TextSecondary,
                                             fontSize = 10.sp,
                                             maxLines = 1,
@@ -1213,7 +1213,7 @@ fun ZoyaScreen(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text("Voice Lock", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                                 Text(
-                                                    text = "Keeps preferred female voice active · Auto-releases on TTS errors or timeouts.",
+                                                    text = "Keeps selected female voice permanently locked until you turn this off.",
                                                     color = TextSecondary,
                                                     fontSize = 10.sp
                                                 )

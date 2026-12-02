@@ -23,7 +23,11 @@ const PORT = 3000;
 
 app.use(express.json({ limit: "12mb" }));
 
-function getGeminiClient(apiVersion?: string): GoogleGenAI {
+const GEMINI_RESPOND_TIMEOUT_MS = 15_000;
+const GEMINI_TRANSCRIBE_TIMEOUT_MS = 16_000;
+const GEMINI_TTS_TIMEOUT_MS = 15_000;
+
+function getGeminiClient(apiVersion?: string, timeoutMs = GEMINI_RESPOND_TIMEOUT_MS): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in the server environment.");
@@ -32,11 +36,40 @@ function getGeminiClient(apiVersion?: string): GoogleGenAI {
     apiKey,
     ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
+      timeout: timeoutMs,
       headers: {
         "User-Agent": "aistudio-build",
       },
     },
   });
+}
+
+function createRequestAbortSignal(
+  res: express.Response,
+  timeoutMs: number
+): { signal: AbortSignal; didTimeOut: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("GEMINI_TIMEOUT"));
+  }, timeoutMs);
+
+  const onClose = () => {
+    if (!res.writableFinished) {
+      controller.abort(new Error("CLIENT_DISCONNECTED"));
+    }
+  };
+  res.on("close", onClose);
+
+  return {
+    signal: controller.signal,
+    didTimeOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      res.off("close", onClose);
+    },
+  };
 }
 
 interface CompanionMemoryPayload {
@@ -209,10 +242,13 @@ interface ParsedGeminiError {
   status: number;
   message: string;
   isAuthError: boolean;
+  code?: string;
+  hindiStatus?: string;
 }
 
 function extractApiError(err: unknown): ParsedGeminiError {
   const raw = err instanceof Error ? err.message : String(err);
+  const errName = err instanceof Error ? err.name : "";
 
   let parsedMessage = raw;
   let parsedCode: number | undefined;
@@ -244,6 +280,30 @@ function extractApiError(err: unknown): ParsedGeminiError {
       status: 429,
       message: "Gemini API rate limit reached (429). Please wait ~30 seconds and try again.",
       isAuthError: false,
+      code: "RATE_LIMIT_429",
+    };
+  }
+  if (
+    errName === "AbortError" ||
+    errName === "TimeoutError" ||
+    combined.includes("GEMINI_TIMEOUT") ||
+    /timed?\s*out|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|DEADLINE_EXCEEDED/i.test(combined)
+  ) {
+    return {
+      status: 504,
+      message: "Gemini response timed out. Please try again in a moment.",
+      isAuthError: false,
+      code: "GEMINI_TIMEOUT",
+      hindiStatus: "Gemini सर्वर से जवाब आने में देरी हो रही है (Timeout)। कृपया कुछ क्षण बाद फिर प्रयास करें।",
+    };
+  }
+  if (/fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network/i.test(combined)) {
+    return {
+      status: 503,
+      message: "Network connection to Gemini failed. Check internet connectivity and retry.",
+      isAuthError: false,
+      code: "NETWORK_ERROR",
+      hindiStatus: "इंटरनेट या Gemini सर्वर से कनेक्शन नहीं हो पा रहा है। कृपया नेटवर्क जांचें और फिर प्रयास करें।",
     };
   }
   if (
@@ -255,6 +315,8 @@ function extractApiError(err: unknown): ParsedGeminiError {
       status: 503,
       message: "Gemini service is temporarily busy (503). Please retry in a moment.",
       isAuthError: false,
+      code: "SERVICE_UNAVAILABLE_503",
+      hindiStatus: "Gemini सेवा अभी व्यस्त है (503)। कृपया कुछ क्षण बाद फिर प्रयास करें।",
     };
   }
   if (
@@ -446,16 +508,23 @@ async function runExclusiveGeminiVoiceCall<T>(
   }
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+async function withRetry<T>(
+  fn: () => Promise<T>,
+  maxAttempts = 2,
+  signal?: AbortSignal
+): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("GEMINI_TIMEOUT");
+    }
     try {
       return await fn();
     } catch (err) {
       lastError = err;
       const parsed = extractApiError(err);
-      if (parsed.status === 429) {
-        // Never slam Gemini with rapid immediate retries on 429; propagate to 30s exponential cooldown gate
+      if (parsed.status === 429 || parsed.code === "GEMINI_TIMEOUT" || signal?.aborted) {
+        // Never hammer Gemini on 429 or re-wait after timeout/abort
         throw err;
       }
       const isTransient503 = parsed.status === 503;
@@ -504,7 +573,12 @@ function sendGeminiRouteError(
     });
     return;
   }
-  res.status(formatted.status).json({ error: formatted.message, ...extraFields });
+  res.status(formatted.status).json({
+    error: formatted.message,
+    ...(formatted.code ? { code: formatted.code } : {}),
+    ...(formatted.hindiStatus ? { hindiStatus: formatted.hindiStatus } : {}),
+    ...extraFields,
+  });
 }
 
 app.get("/api/zoya/voice-status", (_req, res) => {
@@ -519,6 +593,7 @@ app.get("/api/zoya/voice-status", (_req, res) => {
 });
 
 app.post("/api/zoya/respond", async (req, res) => {
+  const routeAbort = createRequestAbortSignal(res, 27_000);
   try {
     const transcript = typeof req.body?.transcript === "string" ? req.body.transcript.trim() : "";
     const language = typeof req.body?.language === "string" ? req.body.language : "HINGLISH";
@@ -533,7 +608,7 @@ app.post("/api/zoya/respond", async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = getGeminiClient(undefined, GEMINI_RESPOND_TIMEOUT_MS);
     const trimmedHistory = rawHistory.slice(-10).map((turn) => ({
       role: turn.role === "model" ? "model" : "user",
       parts: [{ text: String(turn.text ?? "") }],
@@ -554,37 +629,56 @@ app.post("/api/zoya/respond", async (req, res) => {
     const systemInstruction = buildZoyaSystemInstruction(language, memory, lastModelReply);
     const { response, modelUsed } = await runExclusiveGeminiVoiceCall(false, async () => {
       let used = "gemini-4-hydrogen";
+      const primaryController = new AbortController();
+      const primaryTimer = setTimeout(() => {
+        primaryController.abort(new Error("GEMINI_TIMEOUT"));
+      }, GEMINI_RESPOND_TIMEOUT_MS);
+      const primarySignal = AbortSignal.any([routeAbort.signal, primaryController.signal]);
       try {
-        const resPrimary = await withRetry(() =>
-          ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents: conversationContents,
-            config: {
-              systemInstruction,
-              temperature: 0.78,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          })
+        const resPrimary = await withRetry(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: conversationContents,
+              config: {
+                systemInstruction,
+                temperature: 0.78,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                abortSignal: primarySignal,
+              },
+            }),
+          2,
+          primarySignal
         );
         return { response: resPrimary, modelUsed: used };
       } catch (primaryErr) {
         const formatted = extractApiError(primaryErr);
-        // Never fallback across Gemini models on 429; honor 30s cooldown immediately
-        if (formatted.isAuthError || (formatted.status !== 503 && formatted.status !== 404)) {
+        // Never fallback across Gemini models on 429 or auth error; allow fast fallback on 503/404/timeout
+        const shouldTryFastFallback =
+          !formatted.isAuthError &&
+          !routeAbort.didTimeOut() &&
+          (formatted.status === 503 || formatted.status === 404 || formatted.status === 504);
+        if (!shouldTryFastFallback) {
           throw primaryErr;
         }
         used = "gemini-3.1-flash-lite";
-        const resFallback = await withRetry(() =>
-          ai.models.generateContent({
-            model: "gemini-3.1-flash-lite",
-            contents: conversationContents,
-            config: {
-              systemInstruction,
-              temperature: 0.78,
-            },
-          })
+        const resFallback = await withRetry(
+          () =>
+            ai.models.generateContent({
+              model: "gemini-3.1-flash-lite",
+              contents: conversationContents,
+              config: {
+                systemInstruction,
+                temperature: 0.78,
+                abortSignal: routeAbort.signal,
+              },
+            }),
+          2,
+          routeAbort.signal
         );
         return { response: resFallback, modelUsed: used };
+      } finally {
+        clearTimeout(primaryTimer);
       }
     });
 
@@ -602,7 +696,11 @@ app.post("/api/zoya/respond", async (req, res) => {
       model: modelUsed,
     });
   } catch (err) {
-    sendGeminiRouteError(res, err, false);
+    if (!res.headersSent) {
+      sendGeminiRouteError(res, err, false);
+    }
+  } finally {
+    routeAbort.cleanup();
   }
 });
 
@@ -625,6 +723,7 @@ function isValidBase64Audio(b64: string): boolean {
 }
 
 app.post("/api/zoya/transcribe", async (req, res) => {
+  const routeAbort = createRequestAbortSignal(res, 27_000);
   try {
     const rawInput = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
     const audioBase64 = rawInput.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
@@ -660,24 +759,30 @@ app.post("/api/zoya/transcribe", async (req, res) => {
           : "The speaker may be speaking English, Hindi, or Hinglish (mixed Hindi and English).";
 
     const transcribeInline = async (model: string, apiVersion: string | undefined, b64: string, mime: string) => {
-      const ai = getGeminiClient(apiVersion);
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: mime,
-                  data: b64,
+      const ai = getGeminiClient(apiVersion, GEMINI_TRANSCRIBE_TIMEOUT_MS);
+      const response = await withRetry(
+        () =>
+          ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: mime,
+                    data: b64,
+                  },
                 },
-              },
-              {
-                text: `Transcribe the spoken audio accurately as plain text only. ${langHint} If there is silence or no clear speech, return an empty string.`,
-              },
-            ],
-          },
-        })
+                {
+                  text: `Transcribe the spoken audio accurately as plain text only. ${langHint} If there is silence or no clear speech, return an empty string.`,
+                },
+              ],
+            },
+            config: {
+              abortSignal: routeAbort.signal,
+            },
+          }),
+        2,
+        routeAbort.signal
       );
       return (response.text ?? "").trim();
     };
@@ -695,6 +800,7 @@ app.post("/api/zoya/transcribe", async (req, res) => {
     const transcribeResult = await runExclusiveGeminiVoiceCall(false, async () => {
       let lastError: unknown = new Error("Audio transcription failed.");
       for (const attempt of attempts) {
+        if (routeAbort.signal.aborted) break;
         try {
           const transcript = await transcribeInline(attempt.model, attempt.apiVersion, activeB64, activeMime);
           return {
@@ -710,7 +816,7 @@ app.post("/api/zoya/transcribe", async (req, res) => {
             `[/api/zoya/transcribe] model=${attempt.model} mime=${activeMime} bytes=${decodedBuf.length} status=${formatted.status}: ${formatted.message}`
           );
 
-          if (formatted.isAuthError || formatted.status === 429) {
+          if (formatted.isAuthError || formatted.status === 429 || routeAbort.signal.aborted) {
             throw innerErr;
           }
 
@@ -731,7 +837,7 @@ app.post("/api/zoya/transcribe", async (req, res) => {
               } catch (wavErr) {
                 lastError = wavErr;
                 const wavFormatted = extractApiError(wavErr);
-                if (wavFormatted.status === 429) {
+                if (wavFormatted.status === 429 || routeAbort.signal.aborted) {
                   throw wavErr;
                 }
                 console.error(
@@ -749,7 +855,11 @@ app.post("/api/zoya/transcribe", async (req, res) => {
   } catch (err) {
     const formatted = extractApiError(err);
     console.error(`[/api/zoya/transcribe] unhandled status=${formatted.status}: ${formatted.message}`);
-    sendGeminiRouteError(res, err, false);
+    if (!res.headersSent) {
+      sendGeminiRouteError(res, err, false);
+    }
+  } finally {
+    routeAbort.cleanup();
   }
 });
 
@@ -762,39 +872,50 @@ const ttsInFlightMap = new Map<
 
 async function synthesizeGeminiVoiceAudio(
   text: string,
-  voiceName: string
+  voiceName: string,
+  abortSignal?: AbortSignal
 ): Promise<string> {
-  const ai = getGeminiClient("v1beta");
+  const ai = getGeminiClient("v1beta", GEMINI_TTS_TIMEOUT_MS);
   const ttsModels = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
   let lastErr: unknown;
 
   for (const ttsModel of ttsModels) {
+    if (abortSignal?.aborted) break;
     try {
-      const response = await withRetry(() =>
-        ai.models.generateContent({
-          model: ttsModel,
-          contents: [
-            {
-              role: "user",
-              parts: [{ text }],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+      const response = await withRetry(
+        () =>
+          ai.models.generateContent({
+            model: ttsModel,
+            contents: [
+              {
+                role: "user",
+                parts: [{ text }],
               },
+            ],
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              ...(abortSignal ? { abortSignal } : {}),
             },
-          },
-        })
+          }),
+        2,
+        abortSignal
       );
       const audioBase64 = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (audioBase64) return audioBase64;
     } catch (modelErr) {
       lastErr = modelErr;
       const parsed = extractApiError(modelErr);
-      if (parsed.isAuthError || parsed.status === 429 || (parsed.status !== 503 && parsed.status !== 404)) {
+      if (
+        parsed.isAuthError ||
+        parsed.status === 429 ||
+        abortSignal?.aborted ||
+        (parsed.status !== 503 && parsed.status !== 404 && parsed.status !== 504)
+      ) {
         throw modelErr;
       }
     }
@@ -804,6 +925,7 @@ async function synthesizeGeminiVoiceAudio(
 }
 
 app.post("/api/zoya/tts", async (req, res) => {
+  const routeAbort = createRequestAbortSignal(res, 25_000);
   let attemptedServerFallbackVoice = false;
   try {
     const text =
@@ -814,7 +936,8 @@ app.post("/api/zoya/tts", async (req, res) => {
       typeof req.body?.voiceName === "string" && ALLOWED_FEMALE_VOICES.has(req.body.voiceName)
         ? req.body.voiceName
         : "Kore";
-    const allowVoiceFallback = req.body?.allowVoiceFallback !== false;
+    const voiceLocked = req.body?.voiceLocked === true;
+    const allowVoiceFallback = !voiceLocked && req.body?.allowVoiceFallback !== false;
 
     if (!text) {
       res.status(400).json({ error: "No speech text provided." });
@@ -849,12 +972,12 @@ app.post("/api/zoya/tts", async (req, res) => {
 
     const taskPromise = runExclusiveGeminiVoiceCall(true, async () => {
       try {
-        const audioBase64 = await synthesizeGeminiVoiceAudio(text, requestedVoice);
+        const audioBase64 = await synthesizeGeminiVoiceAudio(text, requestedVoice, routeAbort.signal);
         return { audioBase64, voice: requestedVoice, usedFallbackVoice: false };
       } catch (primaryErr) {
         const parsed = extractApiError(primaryErr);
-        // On 429 or auth error, never hammer Gemini with another voice; propagate to 30s cooldown & local TTS fallback
-        if (parsed.isAuthError || parsed.status === 429 || !allowVoiceFallback) {
+        // Never switch Gemini voices when voiceLocked is true, on 429, auth error, or timeout
+        if (parsed.isAuthError || parsed.status === 429 || parsed.status === 504 || !allowVoiceFallback) {
           throw primaryErr;
         }
         attemptedServerFallbackVoice = true;
@@ -863,7 +986,7 @@ app.post("/api/zoya/tts", async (req, res) => {
         if (fallbackCached) {
           return { audioBase64: fallbackCached, voice: fallbackVoice, usedFallbackVoice: true };
         }
-        const fallbackAudio = await synthesizeGeminiVoiceAudio(text, fallbackVoice);
+        const fallbackAudio = await synthesizeGeminiVoiceAudio(text, fallbackVoice, routeAbort.signal);
         return { audioBase64: fallbackAudio, voice: fallbackVoice, usedFallbackVoice: true };
       }
     });
@@ -892,9 +1015,13 @@ app.post("/api/zoya/tts", async (req, res) => {
       usedFallbackVoice: result.usedFallbackVoice,
     });
   } catch (err) {
-    sendGeminiRouteError(res, err, true, {
-      triedFallbackVoice: attemptedServerFallbackVoice,
-    });
+    if (!res.headersSent) {
+      sendGeminiRouteError(res, err, true, {
+        triedFallbackVoice: attemptedServerFallbackVoice,
+      });
+    }
+  } finally {
+    routeAbort.cleanup();
   }
 });
 

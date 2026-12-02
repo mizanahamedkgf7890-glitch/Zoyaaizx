@@ -172,9 +172,7 @@ class ZoyaVoiceManager private constructor(
             onWordBoundary = onWordBoundary,
             onDone = onDone,
             onError = { err ->
-                if (settingsAtStart.voiceLocked) {
-                    autoReleaseVoiceLock()
-                }
+                // Permanent Voice Lock: preserve voiceLocked & selectedVoiceId on streaming TTS errors.
                 onError(err)
             }
         )
@@ -211,24 +209,27 @@ class ZoyaVoiceManager private constructor(
             onWordBoundary = onWordBoundary,
             onDone = onDone,
             onError = { primaryErr ->
-                // Never permanently lock the selected voice — release Voice Lock automatically on errors/timeouts.
-                val afterRelease = if (settingsAtStart.voiceLocked) autoReleaseVoiceLock() else currentSettings
-                if (!afterRelease.autoVoiceFallback) {
+                // Permanent Voice Lock: never disable voiceLocked or overwrite selectedVoiceId on TTS errors/timeouts.
+                if (!settingsAtStart.autoVoiceFallback) {
                     onError(primaryErr)
                     return@speak
                 }
 
+                // Do not switch randomly between voices on the same engine when Voice Lock is enabled;
+                // only try an explicitly configured fallback engine transiently without mutating persisted settings.
                 val triedVoiceId = settingsAtStart.selectedVoiceId
                 val fallbackEngine = settingsAtStart.fallbackEnginePackage?.trim()?.ifBlank { null }
                 val canTryBackupVoiceOnSameEngine =
-                    !triedVoiceId.isNullOrBlank() &&
+                    !settingsAtStart.voiceLocked &&
+                        !triedVoiceId.isNullOrBlank() &&
                         (latestSnapshot?.voices?.size ?: 0) > 1
 
                 if (canTryBackupVoiceOnSameEngine) {
+                    val tempUnlockedSettings = settingsAtStart.copy(voiceLocked = false)
                     ttsManager.speak(
                         text = text,
                         language = language,
-                        settings = afterRelease,
+                        settings = tempUnlockedSettings,
                         expression = expression,
                         excludeVoiceIds = setOf(triedVoiceId!!),
                         onStart = onStart,
@@ -239,7 +240,7 @@ class ZoyaVoiceManager private constructor(
                                 text = text,
                                 language = language,
                                 expression = expression,
-                                settingsAtStart = afterRelease,
+                                settingsAtStart = settingsAtStart,
                                 fallbackEngine = fallbackEngine,
                                 errorMsg = secondaryErr,
                                 onStart = onStart,
@@ -254,7 +255,7 @@ class ZoyaVoiceManager private constructor(
                         text = text,
                         language = language,
                         expression = expression,
-                        settingsAtStart = afterRelease,
+                        settingsAtStart = settingsAtStart,
                         fallbackEngine = fallbackEngine,
                         errorMsg = primaryErr,
                         onStart = onStart,
@@ -499,9 +500,9 @@ class ZoyaVoiceManager private constructor(
         }
 
         fun releaseLockOnError(current: VoiceSettings): VoiceSettings {
-            // Never trap the user on a failing voice/engine: release lock while preserving preferred voice & engine.
-            if (!current.voiceLocked) return current
-            return current.copy(voiceLocked = false)
+            // Permanent Voice Lock: errors, rate limits, and Gemini timeouts never auto-disable Voice Lock
+            // or alter the user's saved voice preference.
+            return current
         }
 
         fun emergencyUnlockSettings(current: VoiceSettings): VoiceSettings {

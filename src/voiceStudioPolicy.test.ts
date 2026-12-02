@@ -5,6 +5,9 @@ import {
   computeRetryDelayWithJitterMs,
   emergencyUnlockVoiceSettings,
   formatHindiCooldownMessage,
+  formatHindiNetworkErrorMessage,
+  formatHindiTimeoutErrorMessage,
+  formatHindiVoiceLockPreservedNotice,
   releaseVoiceLockOnError,
   resetVoiceEngineSettings,
   resolveVoiceTtsPlan,
@@ -44,10 +47,11 @@ describe("ZOYA Voice Studio Policy", () => {
     assert.match(withoutFallback, /प्रतीक्षा/);
   });
 
-  it("falls back automatically from Zephyr to Kore and enables browser fallback when autoVoiceFallback is ON", () => {
+  it("falls back automatically from Zephyr to Kore when unlocked and autoVoiceFallback is ON", () => {
     const zephyrSettings: VoiceStudioSettings = {
       ...baseSettings,
       selectedVoiceId: "gemini:Zephyr",
+      voiceLocked: false,
       autoVoiceFallback: true,
       fallbackEngine: "browser",
     };
@@ -57,43 +61,81 @@ describe("ZOYA Voice Studio Policy", () => {
     assert.equal(plan.allowBrowserFallback, true);
   });
 
-  it("routes straight to browser fallback during 429 cooldown when autoVoiceFallback is ON", () => {
-    const plan = resolveVoiceTtsPlan(baseSettings, true);
-    assert.equal(plan.useGeminiPrimary, false);
-    assert.deepEqual(plan.geminiVoicesToTry, []);
+  it("never switches randomly from Zephyr to Kore when Voice Lock is enabled", () => {
+    const lockedZephyr: VoiceStudioSettings = {
+      ...baseSettings,
+      selectedVoiceId: "gemini:Zephyr",
+      voiceLocked: true,
+      autoVoiceFallback: true,
+      fallbackEngine: "browser",
+    };
+    const plan = resolveVoiceTtsPlan(lockedZephyr, false);
+    assert.equal(plan.useGeminiPrimary, true);
+    assert.deepEqual(plan.geminiVoicesToTry, ["Zephyr"]);
     assert.equal(plan.allowBrowserFallback, true);
-    assert.equal(plan.reason, "Gemini 429 cooldown active");
+  });
+
+  it("routes straight to browser fallback during 429 cooldown when autoVoiceFallback is ON and restores Zephyr afterward", () => {
+    const lockedZephyr: VoiceStudioSettings = {
+      ...baseSettings,
+      selectedVoiceId: "gemini:Zephyr",
+      voiceLocked: true,
+      autoVoiceFallback: true,
+    };
+    const cooldownPlan = resolveVoiceTtsPlan(lockedZephyr, true);
+    assert.equal(cooldownPlan.useGeminiPrimary, false);
+    assert.deepEqual(cooldownPlan.geminiVoicesToTry, []);
+    assert.equal(cooldownPlan.allowBrowserFallback, true);
+    assert.equal(cooldownPlan.reason, "Gemini 429 cooldown active");
+
+    const recoveredPlan = resolveVoiceTtsPlan(lockedZephyr, false);
+    assert.equal(recoveredPlan.useGeminiPrimary, true);
+    assert.deepEqual(recoveredPlan.geminiVoicesToTry, ["Zephyr"]);
   });
 
   it("disables browser fallback when autoVoiceFallback is OFF or fallbackEngine is none", () => {
     const noFallbackPlan = resolveVoiceTtsPlan(
-      { ...baseSettings, autoVoiceFallback: false },
+      { ...baseSettings, voiceLocked: true, autoVoiceFallback: false },
       true
     );
     assert.equal(noFallbackPlan.useGeminiPrimary, false);
     assert.equal(noFallbackPlan.allowBrowserFallback, false);
 
     const noneEnginePlan = resolveVoiceTtsPlan(
-      { ...baseSettings, fallbackEngine: "none" },
+      { ...baseSettings, voiceLocked: true, fallbackEngine: "none" },
       true
     );
     assert.equal(noneEnginePlan.allowBrowserFallback, false);
   });
 
-  it("auto-releases Voice Lock on errors/timeouts while preserving preferred voice", () => {
+  it("never disables Voice Lock or alters gemini:Zephyr on Gemini timeout, 429, or network error", () => {
     const lockedZephyr: VoiceStudioSettings = {
       ...baseSettings,
       selectedVoiceId: "gemini:Zephyr",
       voiceLocked: true,
       autoVoiceFallback: false,
     };
-    const unlocked = releaseVoiceLockOnError(lockedZephyr);
-    assert.equal(unlocked.voiceLocked, false);
-    assert.equal(unlocked.selectedVoiceId, "gemini:Zephyr");
-    assert.equal(unlocked.selectedEngine, "gemini");
+    const afterError = releaseVoiceLockOnError(lockedZephyr);
+    assert.equal(afterError.voiceLocked, true);
+    assert.equal(afterError.selectedVoiceId, "gemini:Zephyr");
+    assert.equal(afterError.selectedEngine, "gemini");
+
+    const timeoutMsg = formatHindiTimeoutErrorMessage(afterError.selectedVoiceId, afterError.voiceLocked);
+    assert.match(timeoutMsg, /gemini:Zephyr/);
+    assert.match(timeoutMsg, /Timeout/);
+
+    const networkMsg = formatHindiNetworkErrorMessage(afterError.selectedVoiceId, afterError.voiceLocked);
+    assert.match(networkMsg, /gemini:Zephyr/);
+
+    const preservedNotice = formatHindiVoiceLockPreservedNotice(
+      afterError.selectedVoiceId,
+      "Gemini response timeout"
+    );
+    assert.match(preservedNotice, /gemini:Zephyr/);
+    assert.doesNotMatch(preservedNotice, /ऑटो-रिलीज़/);
   });
 
-  it("emergency unlock releases lock, turns on autoVoiceFallback, and restores browser fallback if none", () => {
+  it("emergency unlock releases lock manually, turns on autoVoiceFallback, and restores browser fallback if none", () => {
     const stuck: VoiceStudioSettings = {
       ...baseSettings,
       selectedVoiceId: "gemini:Zephyr",

@@ -3709,11 +3709,15 @@ class ZoyaAssistantController private constructor(
                                 onError = { err ->
                                     streamingTtsFailed = true
                                     stopSpeechEnvelope()
-                                    val unlocked = voiceManager.autoReleaseVoiceLock()
+                                    val preserved = voiceManager.getCurrentSettings()
                                     _uiState.update { current ->
                                         current.copy(
-                                            voiceSettings = unlocked,
-                                            voiceFallbackNotice = err
+                                            voiceSettings = preserved,
+                                            voiceFallbackNotice = if (preserved.voiceLocked) {
+                                                "Voice Lock सुरक्षित है ($err) — आपकी पसंदीदा आवाज़ बहाल रहेगी।"
+                                            } else {
+                                                err
+                                            }
                                         )
                                     }
                                 }
@@ -3891,10 +3895,28 @@ class ZoyaAssistantController private constructor(
                         return@fold
                     }
 
-                    val friendlyError = ApiKeySecurityUtils.redactSecrets(
+                    val rawError = ApiKeySecurityUtils.redactSecrets(
                         error.message ?: "Could not reach Gemini AI.",
                         credentials.apiKey
                     )
+                    val isTimeoutErr = rawError.contains("timeout", ignoreCase = true) ||
+                        rawError.contains("timed out", ignoreCase = true)
+                    val isNetworkErr = rawError.contains("resolve host", ignoreCase = true) ||
+                        rawError.contains("failed to connect", ignoreCase = true) ||
+                        rawError.contains("network", ignoreCase = true)
+                    val lockedNotice = if (_uiState.value.voiceSettings.voiceLocked) {
+                        val voiceLabel = _uiState.value.voiceSettings.selectedVoiceName
+                            ?: _uiState.value.voiceSettings.selectedVoiceId
+                            ?: "Zoya Voice"
+                        " — आपकी पसंदीदा आवाज़ ($voiceLabel) और Voice Lock सुरक्षित हैं।"
+                    } else {
+                        ""
+                    }
+                    val friendlyError = when {
+                        isTimeoutErr -> "Gemini से जवाब आने में देरी हो रही है (Timeout)। कृपया कुछ क्षण बाद फिर प्रयास करें$lockedNotice"
+                        isNetworkErr -> "इंटरनेट या Gemini सर्वर से कनेक्शन नहीं हो पा रहा है। कृपया नेटवर्क जांचें$lockedNotice"
+                        else -> rawError
+                    }
                     _uiState.update { current ->
                         val next = current.copy(
                             state = ZoyaState.ERROR,
@@ -3902,10 +3924,15 @@ class ZoyaAssistantController private constructor(
                             audioLevel = 0f,
                             assistantReply = friendlyError,
                             hasPlayableReply = false,
-                            statusDetail = "Gemini error: $friendlyError",
+                            voiceFallbackNotice = if (current.voiceSettings.voiceLocked && (isTimeoutErr || isNetworkErr)) {
+                                friendlyError
+                            } else {
+                                current.voiceFallbackNotice
+                            },
+                            statusDetail = friendlyError,
                             system = current.system.copy(isContinuousConversation = false),
                             debug = current.debug.copy(
-                                geminiResponse = "Error: $friendlyError",
+                                geminiResponse = "Error: $rawError",
                                 playbackStatus = "Skipped (Gemini Failed)"
                             )
                         )
@@ -4054,10 +4081,9 @@ class ZoyaAssistantController private constructor(
             },
             onError = { errorMsg ->
                 stopSpeechEnvelope()
-                val hadLock = voiceManager.getCurrentSettings().voiceLocked
-                val unlockedSettings = voiceManager.autoReleaseVoiceLock()
-                val notice = if (hadLock && !unlockedSettings.voiceLocked) {
-                    "$errorMsg · Voice Lock auto-released (your preferred voice remains saved)."
+                val preservedSettings = voiceManager.getCurrentSettings()
+                val notice = if (preservedSettings.voiceLocked) {
+                    "$errorMsg · Voice Lock और आपकी पसंदीदा आवाज़ सुरक्षित हैं।"
                 } else {
                     errorMsg
                 }
@@ -4067,7 +4093,7 @@ class ZoyaAssistantController private constructor(
                         isTestingVoice = false,
                         isWakeGreeting = false,
                         audioLevel = 0f,
-                        voiceSettings = unlockedSettings,
+                        voiceSettings = preservedSettings,
                         voiceFallbackNotice = notice,
                         statusDetail = notice,
                         system = current.system.copy(isContinuousConversation = false),

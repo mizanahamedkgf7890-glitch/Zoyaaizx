@@ -16,8 +16,11 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
 import kotlin.math.min
@@ -237,7 +240,7 @@ class GeminiVoiceClient {
                                 return@fold
                             }
                             val msg = ex.message.orEmpty()
-                            if (msg.contains("HTTP 404") || msg.contains("not found", ignoreCase = true)) {
+                            if (msg.contains("HTTP 404") || msg.contains("not found", ignoreCase = true) || ex is SocketTimeoutException || msg.contains("Timeout", ignoreCase = true)) {
                                 shouldTryNextModel = true
                                 return@fold
                             }
@@ -455,7 +458,7 @@ class GeminiVoiceClient {
                             return@fold
                         }
                         val msg = ex.message.orEmpty()
-                        if (msg.contains("HTTP 404") || msg.contains("not found", ignoreCase = true)) {
+                        if (msg.contains("HTTP 404") || msg.contains("not found", ignoreCase = true) || ex is SocketTimeoutException || msg.contains("Timeout", ignoreCase = true)) {
                             shouldTryNextModel = true
                             return@fold
                         }
@@ -626,6 +629,21 @@ class GeminiVoiceClient {
         } catch (cancelEx: CancellationException) {
             disconnectOnClose = true
             throw cancelEx
+        } catch (timeoutEx: SocketTimeoutException) {
+            disconnectOnClose = true
+            Result.failure(
+                SocketTimeoutException("Gemini response timed out while streaming. Please try again.")
+            )
+        } catch (networkEx: UnknownHostException) {
+            disconnectOnClose = true
+            Result.failure(
+                IllegalStateException("Network connection error: unable to reach Gemini servers.")
+            )
+        } catch (connectEx: ConnectException) {
+            disconnectOnClose = true
+            Result.failure(
+                IllegalStateException("Network connection error: could not connect to Gemini servers.")
+            )
         } catch (ex: Exception) {
             disconnectOnClose = true
             val cleanErr = ApiKeySecurityUtils.redactSecrets(
@@ -708,6 +726,21 @@ class GeminiVoiceClient {
         } catch (cancelEx: CancellationException) {
             disconnectOnClose = true
             throw cancelEx
+        } catch (timeoutEx: SocketTimeoutException) {
+            disconnectOnClose = true
+            Result.failure(
+                SocketTimeoutException("Gemini response timed out. Please try again.")
+            )
+        } catch (networkEx: UnknownHostException) {
+            disconnectOnClose = true
+            Result.failure(
+                IllegalStateException("Network connection error: unable to reach Gemini servers.")
+            )
+        } catch (connectEx: ConnectException) {
+            disconnectOnClose = true
+            Result.failure(
+                IllegalStateException("Network connection error: could not connect to Gemini servers.")
+            )
         } catch (ex: Exception) {
             disconnectOnClose = true
             val cleanErr = ApiKeySecurityUtils.redactSecrets(

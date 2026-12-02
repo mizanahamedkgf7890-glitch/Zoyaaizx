@@ -158,7 +158,7 @@ class PermanentVoiceLockTest {
     }
 
     @Test
-    fun errorAutomaticallyReleasesVoiceLockWhilePreservingPreferredVoiceAndEmergencyUnlockEnablesFallback() {
+    fun errorsAndTimeoutsPreservePermanentVoiceLockWhileEmergencyUnlockRemainsManual() {
         val locked = VoiceSettings(
             selectedVoiceId = "hi-in-x-hia-local",
             selectedVoiceName = "Aria Soft · Hindi (India)",
@@ -169,7 +169,7 @@ class PermanentVoiceLockTest {
         )
 
         val afterError = ZoyaVoiceManager.releaseLockOnError(locked)
-        assertFalse(afterError.voiceLocked)
+        assertTrue(afterError.voiceLocked)
         assertEquals("hi-in-x-hia-local", afterError.selectedVoiceId)
         assertEquals("Aria Soft · Hindi (India)", afterError.selectedVoiceName)
         assertEquals("com.google.android.tts", afterError.selectedEnginePackage)

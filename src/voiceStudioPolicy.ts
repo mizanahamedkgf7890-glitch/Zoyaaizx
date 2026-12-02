@@ -79,8 +79,9 @@ export function resolveVoiceTtsPlan(
     };
   }
 
+  // Never switch randomly between Gemini voices (e.g. Zephyr <-> Kore) while Voice Lock is active.
   const voicesToTry = [preferredVoice];
-  if (settings.autoVoiceFallback) {
+  if (!settings.voiceLocked && settings.autoVoiceFallback) {
     if (preferredVoice === "Zephyr") {
       voicesToTry.push("Kore");
     } else if (preferredVoice !== "Zephyr") {
@@ -96,13 +97,36 @@ export function resolveVoiceTtsPlan(
 }
 
 export function releaseVoiceLockOnError(settings: VoiceStudioSettings): VoiceStudioSettings {
-  if (!settings.voiceLocked) {
-    return settings;
+  // Permanent Voice Lock: errors, 429 rate limits, or Gemini timeouts must NEVER auto-disable Voice Lock
+  // or clear the user's saved voice preference. Only explicit manual user actions may unlock it.
+  return settings;
+}
+
+export function formatHindiVoiceLockPreservedNotice(
+  selectedVoiceId: string,
+  reason: string
+): string {
+  return `आपकी पसंदीदा आवाज़ (${selectedVoiceId}) और Voice Lock सुरक्षित हैं (${reason}) — सेवा सामान्य होते ही यही आवाज़ फिर सक्रिय रहेगी।`;
+}
+
+export function formatHindiTimeoutErrorMessage(
+  selectedVoiceId?: string,
+  voiceLocked?: boolean
+): string {
+  if (voiceLocked && selectedVoiceId) {
+    return `Gemini सर्वर से जवाब आने में देरी हो रही है (Timeout)। कृपया कुछ क्षण बाद फिर प्रयास करें — Voice Lock और आपकी पसंदीदा आवाज़ (${selectedVoiceId}) सुरक्षित हैं।`;
   }
-  return {
-    ...settings,
-    voiceLocked: false,
-  };
+  return "Gemini सर्वर से जवाब आने में देरी हो रही है (Timeout)। कृपया कुछ क्षण बाद फिर प्रयास करें।";
+}
+
+export function formatHindiNetworkErrorMessage(
+  selectedVoiceId?: string,
+  voiceLocked?: boolean
+): string {
+  if (voiceLocked && selectedVoiceId) {
+    return `इंटरनेट या Gemini सर्वर से कनेक्शन नहीं हो पा रहा है। नेटवर्क ठीक होते ही आपकी लॉक की गई आवाज़ (${selectedVoiceId}) अपने आप उपयोग होगी।`;
+  }
+  return "इंटरनेट या Gemini सर्वर से कनेक्शन नहीं हो पा रहा है। कृपया नेटवर्क जांचें और फिर प्रयास करें।";
 }
 
 export function emergencyUnlockVoiceSettings(settings: VoiceStudioSettings): VoiceStudioSettings {
@@ -135,4 +159,3 @@ export function computeRetryDelayWithJitterMs(
   const jitter = Math.round(exp * 0.25 * clampedRandom);
   return Math.min(maxDelayMs, exp + jitter);
 }
-
